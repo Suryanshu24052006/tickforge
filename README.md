@@ -18,6 +18,9 @@ the attempts that did not help.
   a request in a median **71 ns** vs 143 ns for MapBook (1M requests, 1,000 price levels).
   A test replaces global `operator new` with a counter and confirms **0 allocations over
   1,000,000 requests**. [Results and method below](#results).
+- **Lock-free SPSC queue, 118–163 M messages/s between two cores.** Acquire/release ordering
+  (no seq_cst, explained), cache-line padding and cached indices. Without padding, false
+  sharing cuts throughput by 2–5x. Tested under ThreadSanitizer in CI.
 - **Correctness first.** A differential fuzz test runs **500,000 random orders** against a
   deliberately naive reference book and compares every trade, every price level and every
   queue. It checks invariants independently too: the book is never crossed, no trade goes
@@ -29,7 +32,7 @@ the attempts that did not help.
   typed test suite runs on every implementation, so faster books are proven to behave the same.
 - **Zero-cost interface.** Concepts instead of virtual functions: calls resolve at compile
   time and inline.
-- **Strict CI.** GCC 14 and Clang 18, with AddressSanitizer + UndefinedBehaviorSanitizer,
+- **Strict CI.** GCC 14 and Clang 18, with AddressSanitizer + UndefinedBehaviorSanitizer and ThreadSanitizer,
   `-Werror` on a wide warning set, clang-format and clang-tidy, on every push.
 
 ## Status
@@ -38,7 +41,7 @@ the attempts that did not help.
 |---|---|---|
 | 1 | Baseline book: `std::map` levels, FIFO queues, order-id index, fuzz test | ✅ [done](docs/milestones/m1-baseline-book.md) |
 | 2 | Fast book: flat price array, intrusive lists, object pool, zero allocation on the hot path | ✅ [done](docs/milestones/m2-fast-book.md) |
-| 3 | Lock-free SPSC ring buffer (gateway → engine → market data), acquire/release ordering | planned |
+| 3 | Lock-free SPSC ring buffer (gateway → engine → market data), acquire/release ordering | ✅ [done](docs/milestones/m3-spsc-queue.md) |
 | 4 | Fixed-size binary wire protocol and replay of real market data (LOBSTER, FI-2010) | planned |
 | 5 | Latency measurement: TSC timestamps, HDR-style percentiles, core pinning, warmup | planned |
 | 6 | Market-data output: L2 snapshots and incremental updates | planned |
@@ -118,6 +121,30 @@ frequency scaling on (coefficient of variation 7–16%).
 - These are **mean costs, not tail latencies.** Per-request percentiles (p99, p99.9, max)
   come in milestone 5, and `perf stat` counter analysis in experiment B on Linux.
 
+### SPSC queue layouts
+
+Two pinned threads (separate performance cores), 50M `uint64` messages, 4,096-slot ring,
+median of 7 runs; whole program run three times
+([method and analysis](docs/milestones/m3-spsc-queue.md#results)).
+
+| Layout | M messages/s (3 runs) |
+|---|---|
+| **padded + cached indices** | **118 / 160 / 163** |
+| padded, no cached indices | 57 / 59 / 85 |
+| unpadded + cached indices | 45 / 65 / 33 |
+| unpadded, no cached indices | 36 / 42 / 43 |
+
+The padded, cached layout wins every run by 1.9–4.9x; the order of the others is not
+stable between runs, and the note explains why that is plausible.
+
+### A run that did not improve things: the three-thread pipeline
+
+Gateway → engine → publisher on three pinned threads processes **6.4 M requests/s**;
+the same work on **one thread does 14.1 M/s**. With no real parsing or publishing work
+to offload, the pipeline only adds the cost of moving every message between cores. It
+should pay off once the stages do real work (wire decoding in milestone 4, market data in
+milestone 6), and for latency isolation, which milestone 5 measures.
+
 ## Build and test
 
 Requirements: a C++20 compiler (tested with GCC 14, GCC 16 and Clang 18), CMake 3.25+, Ninja.
@@ -135,6 +162,7 @@ cmake --build build-asan && ctest --test-dir build-asan --output-on-failure
 # benchmark (use a Release build) and regenerate the results table
 cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-rel
 python bench/run_book_bench.py --binary build-rel/bench/book_bench
+python bench/run_spsc_bench.py --binary build-rel/bench/spsc_bench --cpus 2,4,6
 ```
 
 Windows (MinGW GCC 14+, no sanitizers): same commands. Keep the build directory on a short
@@ -144,10 +172,12 @@ path (e.g. `-B C:\tfb`), because deep `_deps` paths can exceed the 260-character
 
 ```
 include/tickforge/   public headers: core types, OrderBook concept, MapBook, FlatBook,
-                     ObjectPool, OrderIdMap, LevelBitmap
+                     ObjectPool, OrderIdMap, LevelBitmap, SpscQueue, pipeline
 src/                 implementations
-tests/               scenario tests, reference book, differential fuzz, zero-allocation test
-bench/               Google Benchmark harness + script that writes the results table
+tests/               scenario tests, reference book, differential fuzz, zero-allocation,
+                     SPSC queue and pipeline tests (run under ThreadSanitizer in CI)
+bench/               benchmarks (book throughput, SPSC queue layouts, pipeline) and the
+                     scripts that write bench/results/*.md
 docs/milestones/     one design note per milestone
 .github/workflows/   CI: GCC + Clang, sanitizers, clang-format, clang-tidy
 ```

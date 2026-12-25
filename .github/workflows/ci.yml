@@ -11,10 +11,16 @@ jobs:
       fail-fast: false
       matrix:
         compiler: [gcc, clang]
-        sanitize: ["", "address,undefined"]
-        # ThreadSanitizer is added in milestone 3, when there is a concurrent queue to test.
+        # "thread" runs the SPSC queue and pipeline tests under ThreadSanitizer, which
+        # reports any data race the acquire/release ordering failed to prevent.
+        sanitize: ["", "address,undefined", "thread"]
     steps:
       - uses: actions/checkout@v5
+      - name: Allow ThreadSanitizer's memory layout
+        if: matrix.sanitize == 'thread'
+        # TSan needs a fixed shadow-memory layout; the runner's high ASLR entropy breaks it
+        # ("unexpected memory mapping"). Lowering the entropy is the documented workaround.
+        run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Select compiler
         run: |
           if [ "${{ matrix.compiler }}" = "gcc" ]; then
@@ -30,6 +36,8 @@ jobs:
         run: cmake --build build -j
       - name: Test
         run: ctest --test-dir build --output-on-failure -j
+        env:
+          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
 
   lint:
     runs-on: ubuntu-24.04

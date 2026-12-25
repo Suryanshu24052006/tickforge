@@ -33,11 +33,14 @@ if(TICKFORGE_SANITIZE)
 endif()
 
 # ---- library ----------------------------------------------------------------
+find_package(Threads REQUIRED)
 add_library(tickforge
+  src/cpu.cpp
+  src/flat_book.cpp
   src/map_book.cpp
-  src/flat_book.cpp)
+  src/pipeline.cpp)
 target_include_directories(tickforge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(tickforge PUBLIC tickforge_options)
+target_link_libraries(tickforge PUBLIC tickforge_options Threads::Threads)
 
 # ---- tests ------------------------------------------------------------------
 if(TICKFORGE_BUILD_TESTS)
