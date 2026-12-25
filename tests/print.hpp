@@ -24,6 +24,10 @@ inline const char* to_string(Status s) {
             return "InvalidPrice";
         case Status::UnknownId:
             return "UnknownId";
+        case Status::PriceOutOfRange:
+            return "PriceOutOfRange";
+        case Status::BookFull:
+            return "BookFull";
     }
     return "?";
 }

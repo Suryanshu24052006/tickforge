@@ -13,13 +13,18 @@ the attempts that did not help.
 
 ## Highlights
 
+- **2.0x faster than the `std::map` baseline, with zero heap allocation on the hot path.**
+  FlatBook (flat price array, intrusive lists, object pool, open-addressing id map) handles
+  a request in a median **71 ns** vs 143 ns for MapBook (1M requests, 1,000 price levels).
+  A test replaces global `operator new` with a counter and confirms **0 allocations over
+  1,000,000 requests**. [Results and method below](#results).
 - **Correctness first.** A differential fuzz test runs **500,000 random orders** against a
   deliberately naive reference book and compares every trade, every price level and every
   queue. It checks invariants independently too: the book is never crossed, no trade goes
   through the taker's limit, and quantity is conserved
   (`submitted = 2·traded + cancelled + dropped + resting`).
-- **Tested against itself.** A planted FIFO bug (new orders joining the front of the queue)
-  is caught by the fuzz test at seed 0, operation 18.
+- **Tested against itself.** Planted bugs are caught by the fuzz test: a FIFO violation in
+  MapBook (seed 0, operation 18) and a stale bitmap bit in FlatBook (seed 0).
 - **One contract, many books.** A C++20 `OrderBook` concept defines the behaviour; the same
   typed test suite runs on every implementation, so faster books are proven to behave the same.
 - **Zero-cost interface.** Concepts instead of virtual functions: calls resolve at compile
@@ -31,8 +36,8 @@ the attempts that did not help.
 
 | # | Milestone | State |
 |---|---|---|
-| 1 | Baseline book: `std::map` levels, FIFO queues, order-id index, fuzz test | ✅ done |
-| 2 | Fast book: flat price array, intrusive lists, object pool, zero allocation on the hot path | planned |
+| 1 | Baseline book: `std::map` levels, FIFO queues, order-id index, fuzz test | ✅ [done](docs/milestones/m1-baseline-book.md) |
+| 2 | Fast book: flat price array, intrusive lists, object pool, zero allocation on the hot path | ✅ [done](docs/milestones/m2-fast-book.md) |
 | 3 | Lock-free SPSC ring buffer (gateway → engine → market data), acquire/release ordering | planned |
 | 4 | Fixed-size binary wire protocol and replay of real market data (LOBSTER, FI-2010) | planned |
 | 5 | Latency measurement: TSC timestamps, HDR-style percentiles, core pinning, warmup | planned |
@@ -55,37 +60,68 @@ hardware and method stated):
 | Cancel | Removes the resting order and returns its open quantity. |
 | Modify | Reducing size at the same price keeps queue priority. A price change or size increase goes to the back of the queue and may trade immediately. |
 
-## Architecture (milestone 1)
+## Architecture
+
+Two books implement the same `OrderBook` concept and pass the same tests.
 
 ```mermaid
 flowchart LR
-    Req[order request] --> Book
-    subgraph Book[MapBook]
-        Bids["bids: std::map&lt;Price, Level, greater&gt;"]
-        Asks["asks: std::map&lt;Price, Level, less&gt;"]
-        Index["index: unordered_map&lt;OrderId, Locator&gt;"]
+    subgraph Flat["FlatBook (milestone 2)"]
+        direction TB
+        Lv["levels[price - min]: head, tail, total, count"]
+        Bm["bitmap: 1 bit per level"]
+        Pool["ObjectPool&lt;Node&gt;: 32-byte nodes, prev/next as uint32 indices"]
+        Ids["OrderIdMap: open addressing, linear probing"]
+        Lv --> Pool
+        Ids --> Pool
     end
-    Bids --> L1["Level: std::list&lt;Order&gt; (FIFO) + cached total"]
-    Asks --> L2["Level: std::list&lt;Order&gt; (FIFO) + cached total"]
-    Book --> Trades[trades]
+    subgraph Map["MapBook (milestone 1, baseline)"]
+        direction TB
+        M["std::map&lt;Price, Level&gt; per side"]
+        Q["Level: std::list&lt;Order&gt;"]
+        U["std::unordered_map&lt;OrderId, Locator&gt;"]
+        M --> Q
+        U --> Q
+    end
 ```
 
-| Operation | Cost | Why |
+| Operation | MapBook | FlatBook |
 |---|---|---|
-| Best bid / ask | O(1) | `begin()` of a sorted map |
-| Add (rests) | O(log L) | map lookup by price, list `push_back` |
-| Cancel | O(log L) | hash lookup by id, map find, O(1) list erase via stored iterator |
-| Match | O(fills) | pop from the front of the best level |
+| Best bid / ask | O(1) | O(1) |
+| Find a price level | O(log L), pointer chasing | O(1), one subtraction |
+| Add (rests) | O(log L) + 1–3 heap allocations | O(1), no allocation |
+| Cancel by id | O(log L) | O(1) |
+| Next level after best empties | O(1) | O(gap / 64) bitmap scan |
+| Memory | proportional to live orders | fixed: price range + capacity |
 
-L = price levels on one side. This baseline is correct but allocates on every order and
-chases pointers through tree and list nodes; milestone 2 removes both, and the measured
-difference will be reported here. Full reasoning:
-[docs/milestones/m1-baseline-book.md](docs/milestones/m1-baseline-book.md).
+L = price levels on one side. Design notes:
+[milestone 1](docs/milestones/m1-baseline-book.md), [milestone 2](docs/milestones/m2-fast-book.md).
+
+## Results
+
+Throughput, same pre-generated stream of 1,000,000 requests
+(50% limit, 5% market, 30% cancel, 15% modify), median of 10 repetitions.
+Generated by [`bench/run_book_bench.py`](bench/run_book_bench.py) →
+[`bench/results/book_bench.md`](bench/results/book_bench.md).
+
+| Prices | Book | Median ns/request | Requests/s (M) | Speed-up |
+|---|---|---:|---:|---:|
+| narrow (±10 ticks) | MapBook | 123.7 | 8.1 | 1.00x |
+| narrow (±10 ticks) | FlatBook | 72.0 | 13.9 | **1.72x** |
+| wide (±500 ticks) | MapBook | 143.2 | 7.0 | 1.00x |
+| wide (±500 ticks) | FlatBook | 71.0 | 14.1 | **2.02x** |
+
+Intel Core i5-13450HX, Windows 11, GCC 16.2 `-O3`, Google Benchmark 1.9.1; not core-pinned,
+frequency scaling on (coefficient of variation 7–16%).
+
+- MapBook slows down as the tree gets deeper; FlatBook stays flat (72 → 71 ns): O(log L) vs O(1).
+- These are **mean costs, not tail latencies.** Per-request percentiles (p99, p99.9, max)
+  come in milestone 5, and `perf stat` counter analysis in experiment B on Linux.
 
 ## Build and test
 
 Requirements: a C++20 compiler (tested with GCC 14, GCC 16 and Clang 18), CMake 3.25+, Ninja.
-GoogleTest is fetched automatically.
+GoogleTest and Google Benchmark are fetched automatically.
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -95,6 +131,10 @@ ctest --test-dir build --output-on-failure
 # with AddressSanitizer + UndefinedBehaviorSanitizer (Linux/macOS)
 cmake -S . -B build-asan -G Ninja -DTICKFORGE_SANITIZE=address,undefined
 cmake --build build-asan && ctest --test-dir build-asan --output-on-failure
+
+# benchmark (use a Release build) and regenerate the results table
+cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build-rel
+python bench/run_book_bench.py --binary build-rel/bench/book_bench
 ```
 
 Windows (MinGW GCC 14+, no sanitizers): same commands. Keep the build directory on a short
@@ -103,9 +143,11 @@ path (e.g. `-B C:\tfb`), because deep `_deps` paths can exceed the 260-character
 ## Repository layout
 
 ```
-include/tickforge/   public headers: core types, OrderBook concept, books
+include/tickforge/   public headers: core types, OrderBook concept, MapBook, FlatBook,
+                     ObjectPool, OrderIdMap, LevelBitmap
 src/                 implementations
-tests/               scenario tests, naive reference book, differential fuzz test
+tests/               scenario tests, reference book, differential fuzz, zero-allocation test
+bench/               Google Benchmark harness + script that writes the results table
 docs/milestones/     one design note per milestone
 .github/workflows/   CI: GCC + Clang, sanitizers, clang-format, clang-tidy
 ```

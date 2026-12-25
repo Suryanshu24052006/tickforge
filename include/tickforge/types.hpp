@@ -31,6 +31,9 @@ enum class Status : std::uint8_t {
     InvalidQty,    // quantity of zero
     InvalidPrice,  // non-positive limit price
     UnknownId,     // cancel/modify of an id that is not resting
+    // Only books with fixed capacity (FlatBook) return these two:
+    PriceOutOfRange,  // limit price outside the book's configured tick range
+    BookFull,         // order pool exhausted; checked BEFORE matching, so nothing traded
 };
 
 // One execution. The trade happens at the resting (maker) order's price: the maker

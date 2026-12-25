@@ -5,3 +5,5 @@ compile_commands.json
 *.data.old
 __pycache__/
 bench/results/*.json
+
+!bench/results/*.md

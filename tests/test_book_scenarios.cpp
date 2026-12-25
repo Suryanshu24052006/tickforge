@@ -1,5 +1,5 @@
 // Hand-written scenarios, run against EVERY book implementation via a typed test.
-// Milestone 2 adds FlatBook to BookTypes and must pass the same suite unchanged.
+// FlatBook (milestone 2) passes the same suite unchanged.
 
 #include <gtest/gtest.h>
 
@@ -9,6 +9,7 @@
 
 #include "print.hpp"
 #include "reference_book.hpp"
+#include "tickforge/flat_book.hpp"
 #include "tickforge/map_book.hpp"
 
 namespace tickforge {
@@ -29,13 +30,14 @@ class BookScenario : public ::testing::Test {
     ExecResult modify(OrderId id, Price px, Qty q) { return book.modify(id, px, q, trades); }
 };
 
-using BookTypes = ::testing::Types<MapBook, ReferenceBook>;
+using BookTypes = ::testing::Types<MapBook, FlatBook, ReferenceBook>;
 
 // Readable test names: "BookScenario/MapBook.FifoWithinPriceLevel" instead of ".../0.".
 struct BookName {
     template <typename T>
     static std::string GetName(int /*index*/) {
         if constexpr (std::is_same_v<T, MapBook>) return "MapBook";
+        if constexpr (std::is_same_v<T, FlatBook>) return "FlatBook";
         return "ReferenceBook";
     }
 };

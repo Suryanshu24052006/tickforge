@@ -1,4 +1,4 @@
-// Randomized differential test: MapBook vs the naive ReferenceBook.
+// Randomized differential test: MapBook and FlatBook, each vs the naive ReferenceBook.
 //
 // Each seed drives a random stream of limit / market / cancel / modify requests into
 // both books. After every request we check:
@@ -7,8 +7,8 @@
 //   2. Same best bid/ask and same top-of-book depth.
 //   3. Invariants that hold for any correct book, independent of the reference:
 //        * the book is never crossed:          best_bid < best_ask
-//        * quantity is conserved:              submitted == 2*traded + cancelled + dropped +
-//        resting
+//        * quantity is conserved:
+//            submitted == 2*traded + cancelled + dropped + resting
 //          (each trade consumes qty from TWO orders, the taker and the maker)
 //        * every trade price respects the taker's limit.
 // Every 64 requests we also compare the full depth of both sides and one FIFO queue.
@@ -30,6 +30,7 @@
 
 #include "print.hpp"
 #include "reference_book.hpp"
+#include "tickforge/flat_book.hpp"
 #include "tickforge/map_book.hpp"
 
 namespace tickforge {
@@ -64,6 +65,7 @@ std::uint64_t sum_qty(const std::vector<Trade>& trades) {
     return sum;
 }
 
+template <typename Book>
 class Fuzzer {
   public:
     explicit Fuzzer(std::uint64_t seed) : rng_(seed) {}
@@ -181,18 +183,19 @@ class Fuzzer {
     }
 
     std::mt19937_64 rng_;
-    MapBook map_;
+    Book map_;  // the book under test
     ReferenceBook ref_;
     Ledger ledger_;
     std::vector<OrderId> ids_;  // every limit id ever submitted (some are dead by now)
     OrderId next_id_ = 1;
 };
 
-TEST(Fuzz, MapBookMatchesReferenceBook) {
+template <typename Book>
+void run_fuzz(const char* name) {
     std::uint64_t total_trades_qty = 0;
     for (int seed = 0; seed < kSeeds; ++seed) {
-        SCOPED_TRACE(::testing::Message() << "seed=" << seed);
-        Fuzzer f(static_cast<std::uint64_t>(seed));
+        SCOPED_TRACE(::testing::Message() << name << " seed=" << seed);
+        Fuzzer<Book> f(static_cast<std::uint64_t>(seed));
         for (int op = 0; op < kOpsPerSeed; ++op) {
             if (!f.step(op)) return;  // stop at the first divergence; the trace has the seed
         }
@@ -200,10 +203,17 @@ TEST(Fuzz, MapBookMatchesReferenceBook) {
     }
     // Guard against a fuzzer that silently stopped generating trades.
     EXPECT_GT(total_trades_qty, 0U);
-    RecordProperty("ops", kSeeds * kOpsPerSeed);
-    std::printf("[ fuzz ] %d seeds x %d ops = %d ops, traded qty %llu, 0 divergences\n", kSeeds,
-                kOpsPerSeed, kSeeds * kOpsPerSeed,
+    ::testing::Test::RecordProperty("ops", kSeeds * kOpsPerSeed);
+    std::printf("[ fuzz ] %s: %d seeds x %d ops = %d ops, traded qty %llu, 0 divergences\n", name,
+                kSeeds, kOpsPerSeed, kSeeds * kOpsPerSeed,
                 static_cast<unsigned long long>(total_trades_qty));
+}
+
+TEST(Fuzz, MapBookMatchesReferenceBook) {
+    run_fuzz<MapBook>("MapBook");
+}
+TEST(Fuzz, FlatBookMatchesReferenceBook) {
+    run_fuzz<FlatBook>("FlatBook");
 }
 
 }  // namespace

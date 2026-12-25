@@ -13,6 +13,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(TICKFORGE_BUILD_TESTS "Build unit and fuzz tests" ON)
+option(TICKFORGE_BUILD_BENCH "Build Google Benchmark benchmarks" ON)
 option(TICKFORGE_WERROR "Treat warnings as errors" OFF)
 # Comma-separated list passed to -fsanitize=, e.g. "address,undefined" or "thread".
 set(TICKFORGE_SANITIZE "" CACHE STRING "Sanitizers to enable")
@@ -33,7 +34,8 @@ endif()
 
 # ---- library ----------------------------------------------------------------
 add_library(tickforge
-  src/map_book.cpp)
+  src/map_book.cpp
+  src/flat_book.cpp)
 target_include_directories(tickforge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(tickforge PUBLIC tickforge_options)
 
@@ -48,4 +50,20 @@ if(TICKFORGE_BUILD_TESTS)
   set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(googletest)
   add_subdirectory(tests)
+endif()
+
+# ---- benchmarks -------------------------------------------------------------
+if(TICKFORGE_BUILD_BENCH)
+  include(FetchContent)
+  set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  # A dependency's warnings are not ours to fix; newer compilers add warnings it trips.
+  set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(benchmark
+    URL https://github.com/google/benchmark/archive/refs/tags/v1.9.1.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SYSTEM)
+  FetchContent_MakeAvailable(benchmark)
+  add_subdirectory(bench)
 endif()
