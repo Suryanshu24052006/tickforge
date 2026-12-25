@@ -14,7 +14,7 @@ jobs:
         sanitize: ["", "address,undefined"]
         # ThreadSanitizer is added in milestone 3, when there is a concurrent queue to test.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Select compiler
         run: |
           if [ "${{ matrix.compiler }}" = "gcc" ]; then
@@ -34,7 +34,7 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: clang-format
         run: |
           find include src tests -name '*.hpp' -o -name '*.cpp' \
