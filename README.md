@@ -65,6 +65,10 @@ hardware and method stated):
 
 ## Architecture
 
+[![Animated 3D diagram of how TickForge works](docs/how-it-works-3d.webp)](https://suryanshu24052006.github.io/Suryanshu24052006/#tickforge)
+
+<sub>Click the diagram to rotate it in 3D.</sub>
+
 Two books implement the same `OrderBook` concept and pass the same tests.
 
 ```mermaid
